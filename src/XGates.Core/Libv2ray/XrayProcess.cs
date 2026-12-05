@@ -18,6 +18,9 @@ internal sealed class XrayProcess : IDisposable
 
     public int Pid { get; }
 
+    /// <summary>Тестовая точка ожидания внутри запуска: PID уже известен, но владелец процесса ещё не возвращён.</summary>
+    internal static Action<int>? beforeStartWaitForTest;
+
     private XrayProcess(Process p)
     {
         process = p;
@@ -74,18 +77,28 @@ internal sealed class XrayProcess : IDisposable
         }
         catch (IOException) { /* процесс уже умер — причина будет в выводе */ }
 
-        bool ok;
-        var wait = self.started.Task.Wait(startTimeout);
-        ok = wait && self.started.Task.Result && self.IsRunning;
-        if (!ok)
+        try
         {
-            if (!p.HasExited) p.WaitForExit(200);
-            var reason = self.IsRunning ? "xray не сообщил о старте за " + startTimeout.TotalSeconds + " с" : "xray завершился при старте";
-            var output = self.RecentOutput;
-            self.Dispose();
-            throw new XrayCoreException(reason + (output.Length > 0 ? ":\n" + output : ""));
+            beforeStartWaitForTest?.Invoke(p.Id);
+            var wait = self.started.Task.Wait(startTimeout);
+            var ok = wait && self.started.Task.Result && self.IsRunning;
+            if (!ok)
+            {
+                if (!p.HasExited) p.WaitForExit(200);
+                var reason = self.IsRunning ? "xray не сообщил о старте за " + startTimeout.TotalSeconds + " с" : "xray завершился при старте";
+                var output = self.RecentOutput;
+                throw new XrayCoreException(reason + (output.Length > 0 ? ":\n" + output : ""));
+            }
+            return self;
         }
-        return self;
+        catch
+        {
+            // Прерывание пула может прийти, пока XrayProcess.Start ещё не вернул владельца CoreController.
+            // Без очистки здесь уже запущенный xray остаётся вне coreInstance и переживает отмену замера.
+            try { self.Dispose(); }
+            catch { try { p.Kill(entireProcessTree: true); } catch { } }
+            throw;
+        }
     }
 
     private void OnLine(string? line)

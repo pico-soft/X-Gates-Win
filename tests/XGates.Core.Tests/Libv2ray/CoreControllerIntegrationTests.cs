@@ -170,6 +170,49 @@ public sealed class CoreControllerIntegrationTests : IDisposable
     }
 
     [Fact]
+    public void Interrupt_during_process_start_does_not_leave_orphan()
+    {
+        using var enteredStart = new ManualResetEventSlim();
+        using var releaseStart = new ManualResetEventSlim();
+        var pid = 0;
+        Exception? error = null;
+        XrayProcess.beforeStartWaitForTest = id =>
+        {
+            Volatile.Write(ref pid, id);
+            enteredStart.Set();
+            releaseStart.Wait();
+        };
+        var worker = new Thread(() =>
+        {
+            try { XrayProcess.Start(L.xrayPath, "{\"outbounds\":[{\"protocol\":\"freedom\"}]}", TimeSpan.FromSeconds(10)).Dispose(); }
+            catch (Exception e) { error = e; }
+        });
+        try
+        {
+            worker.Start();
+            Assert.True(enteredStart.Wait(TimeSpan.FromSeconds(10)), "запуск не дошёл до контролируемого ожидания");
+            worker.Interrupt();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(10)), "поток запуска не завершился после прерывания");
+            Assert.IsType<ThreadInterruptedException>(error);
+            var exited = false;
+            try { using var p = Process.GetProcessById(Volatile.Read(ref pid)); exited = p.HasExited; }
+            catch (ArgumentException) { exited = true; }
+            Assert.True(exited, $"xray PID {pid} остался жить без CoreController");
+        }
+        finally
+        {
+            releaseStart.Set();
+            if (worker.IsAlive) { worker.Interrupt(); worker.Join(2000); }
+            XrayProcess.beforeStartWaitForTest = null;
+            if (Volatile.Read(ref pid) is > 0 and var startedPid)
+            {
+                try { using var p = Process.GetProcessById(startedPid); if (!p.HasExited) p.Kill(entireProcessTree: true); }
+                catch (ArgumentException) { }
+            }
+        }
+    }
+
+    [Fact]
     public void CheckVersionX_reports_pinned_core()
     {
         Assert.Equal("Xray-core v26.7.28", L.checkVersionX());
