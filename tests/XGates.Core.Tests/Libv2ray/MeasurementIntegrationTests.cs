@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -176,14 +177,42 @@ public sealed class MeasurementIntegrationTests : IDisposable
         }
     }
 
-    /// <summary>Мини-HTTPS-сервер с самоподписанным сертификатом: на любой запрос — 200 и IP в теле.</summary>
+    [Fact]
+    public void External_ip_endpoint_has_absolute_timeout()
+    {
+        int server = net.StartVlessServer();
+        int socks = LocalTestNet.FreePort();
+        // Каждый байт приходит быстрее readTimeout, но весь ответ занимает секунды. SO_TIMEOUT на отдельное чтение
+        // такой drip-feed не ограничивает: нужен абсолютный deadline на весь endpoint.
+        using var tls = new TlsIpServer("203.0.113.7", dripMs: 50);
+        var core = L.newCoreController(new LocalTestNet.NoopCallback());
+        core.startLoop(XrayConfigBuilder.buildForSpeedTest(Vless(server), socks), 0);
+        ExternalIpChecker.endpointsOverrideForTest = [("127.0.0.1", "/")];
+        ExternalIpChecker.tlsPortForTest = tls.Port;
+        ExternalIpChecker.certValidationForTest = (_, _, _, _) => true;
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            Assert.Null(ExternalIpChecker.fetch(socks, timeoutMs: 300, maxEndpoints: 1));
+            Assert.InRange(sw.ElapsedMilliseconds, 200, 1499);
+        }
+        finally
+        {
+            ExternalIpChecker.endpointsOverrideForTest = null;
+            ExternalIpChecker.tlsPortForTest = 443;
+            ExternalIpChecker.certValidationForTest = null;
+            core.stopLoop();
+        }
+    }
+
+    /// <summary>Мини-HTTPS-сервер с самоподписанным сертификатом: отвечает 200 и IP, при dripMs — по одному байту.</summary>
     private sealed class TlsIpServer : IDisposable
     {
         private readonly TcpListener l = new(IPAddress.Loopback, 0);
         private readonly X509Certificate2 cert;
         public int Port { get; }
 
-        public TlsIpServer(string ip)
+        public TlsIpServer(string ip, int dripMs = 0)
         {
             using var key = RSA.Create(2048);
             var req = new CertificateRequest("CN=127.0.0.1", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -207,7 +236,13 @@ public sealed class MeasurementIntegrationTests : IDisposable
                                 await ssl.AuthenticateAsServerAsync(cert);
                                 var buf = new byte[4096];
                                 await ssl.ReadAsync(buf);
-                                await ssl.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{ip}"));
+                                var response = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{ip}");
+                                if (dripMs == 0) await ssl.WriteAsync(response);
+                                else foreach (var b in response)
+                                {
+                                    await ssl.WriteAsync(new[] { b });
+                                    await Task.Delay(dripMs);
+                                }
                             }
                             catch { }
                         }

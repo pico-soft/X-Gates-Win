@@ -176,25 +176,46 @@ public static partial class ExternalIpChecker
     {
         foreach (var (host, path) in (endpointsOverrideForTest ?? endpoints).Take(maxEndpoints.coerceAtLeast(1)))
         {
+            // timeoutMs — бюджет ВСЕГО endpoint, а не разрешение каждому чтению начинать отсчёт заново.
+            // Иначе ответ по одному байту держит single-flight неограниченно и новое поколение ждёт старую пробу.
+            var deadline = Environment.TickCount64 + Math.Max(1, timeoutMs);
+            int left()
+            {
+                var ms = deadline - Environment.TickCount64;
+                if (ms <= 0) throw new TimeoutException("Общий таймаут проверки внешнего IP");
+                return (int)Math.Min(int.MaxValue, ms);
+            }
             var n = Interlocked.Increment(ref nonce);
             Socket? raw = null;
             try
             {
                 // Имя резолвит SOCKS-сервер (remote DNS, socks5h) тем же путём, что реальный трафик.
-                raw = Socks5.Connect(socksPort, host, tlsPortForTest, timeoutMs);
-                raw.ReceiveTimeout = timeoutMs;
-                raw.SendTimeout = timeoutMs;
+                raw = Socks5.Connect(socksPort, host, tlsPortForTest, left());
+                raw.ReceiveTimeout = left();
+                raw.SendTimeout = left();
                 using var ns = new NetworkStream(raw, ownsSocket: false);
                 using var ssl = new SslStream(ns, leaveInnerStreamOpen: false, certValidationForTest);
-                ssl.ReadTimeout = timeoutMs;
-                ssl.WriteTimeout = timeoutMs;
-                ssl.AuthenticateAsClient(host);   // реальный TLS через туннель — уже доказывает, что трафик ходит
+                ssl.ReadTimeout = left();
+                ssl.WriteTimeout = left();
+                using (var handshakeTimeout = new CancellationTokenSource(left()))
+                {
+                    try
+                    {
+                        ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = host }, handshakeTimeout.Token)
+                            .GetAwaiter().GetResult();   // реальный TLS через туннель — уже доказывает, что трафик ходит
+                    }
+                    catch (OperationCanceledException) when (handshakeTimeout.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("Общий таймаут TLS-проверки внешнего IP");
+                    }
+                }
                 var req = $"GET {path}?_={n} HTTP/1.1\r\n" +
                           $"Host: {host}\r\n" +
                           "User-Agent: curl/8.0\r\n" +
                           "Accept: */*\r\n" +
                           "Cache-Control: no-cache, no-store\r\n" +
                           "Connection: close\r\n\r\n";
+                ssl.WriteTimeout = left();
                 ssl.Write(Encoding.ASCII.GetBytes(req));
                 ssl.Flush();
                 // читаем до EOF (Connection: close), но не более MAX_RESP_BYTES
@@ -202,6 +223,7 @@ public static partial class ExternalIpChecker
                 var chunk = new byte[2048];
                 while (buf.Length < MAX_RESP_BYTES)
                 {
+                    ssl.ReadTimeout = left();
                     var r = ssl.Read(chunk, 0, chunk.Length);
                     if (r <= 0) break;
                     buf.Write(chunk, 0, r);
