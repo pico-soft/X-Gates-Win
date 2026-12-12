@@ -7,20 +7,23 @@ using XGates.Core.Xray.Link;
 namespace XGates.Core.Xray;
 
 /**
- * ЕДИНАЯ точка всех отсевов сервера: живость (пинг), минимальная скорость, протокол и стоп-лист.
+ * ЕДИНАЯ точка всех отсевов сервера: живость (пинг), минимальная скорость, протокол, локация и стоп-лист.
  * Через неё обязаны идти список «Живые», секция «Все», счётчики N, автоподключение и апгрейд —
  * ни одного условия «по месту».
  *
- * РАЗНИЦА двух отсевов настроек:
+ * РАЗНИЦА отсевов настроек:
  *  - протокол выключают ВРЕМЕННО → числа должны быть готовы к обратному включению → замер идёт по всем;
- *  - блокировка = «не нужен вовсе» → заблокированных НЕ мерят (см. FullTestRunner, фильтр ДО ping/speed),
+ *  - блокировка и выбор локации = «не нужен сейчас» → такие серверы НЕ мерят (см. FullTestRunner, фильтр ДО ping/speed),
  *    иначе тратили бы трафик и время прогона впустую.
- * Порт 1:1 с xray/ServerFilter.kt.
+ * Общие отсевы портированы из xray/ServerFilter.kt; locationAllowed — намеренное Windows-only дополнение.
  */
 public static class ServerFilter
 {
     /** Протокол разрешён настройками. */
     public static bool protocolAllowed(ServerProfile p, AppSettings s) => s.allowedProtocols.Contains(p.protocol);
+
+    /** Windows-фильтр по локации, которую провайдер указал в исходном имени сервера. */
+    public static bool locationAllowed(ServerProfile p) => LocationFilter.matches(p, WinSettingsStore.current().locationQuery);
 
     /**
      * ЧЕТВЁРТЫЙ отсев — стоп-лист: заблокирован по слову в ИМЕНИ или точечно по serverKey.
@@ -48,11 +51,11 @@ public static class ServerFilter
      * ИСКЛЮЧЕНИЕ — АКТИВНЫЙ подключённый сервер: его живость доказана туннелем (в MainActivity добавляется отдельно).
      */
     public static bool isVisible(ServerProfile p, int? pingMs, double? speedMbps, AppSettings s, Blocklist b) =>
-        !isBlocked(p, b) && !isPaused(p, b) && protocolAllowed(p, s) && (pingMs != null && pingMs >= 0);
+        locationAllowed(p) && !isBlocked(p, b) && !isPaused(p, b) && protocolAllowed(p, s) && (pingMs != null && pingMs >= 0);
 
     /** Пригоден для автоподключения/апгрейда: не заблокирован + не на паузе + протокол разрешён + скорость ≥ порога. */
     public static bool isSelectable(ServerProfile p, double? speedMbps, AppSettings s, Blocklist b) =>
-        !isBlocked(p, b) && !isPaused(p, b) && protocolAllowed(p, s) && speedMbps != null && speedMbps >= s.minUsableMbps;
+        locationAllowed(p) && !isBlocked(p, b) && !isPaused(p, b) && protocolAllowed(p, s) && speedMbps != null && speedMbps >= s.minUsableMbps;
 
     // ═══ ДВА ВИДИМЫХ СПИСКА (ТЗ Elyor 2026-10-15) ═══════════════════════════════════════════════════════════
 
@@ -80,7 +83,7 @@ public static class ServerFilter
      */
     public static Tier tier(ServerProfile p, int? pingMs, double? speedMbps, long? speedFreshAtMs, long nowMs, AppSettings s, Blocklist b, long freshFloorMs = 0L)
     {
-        if (isBlocked(p, b) || isPaused(p, b) || !protocolAllowed(p, s)) return Tier.NONE;
+        if (!locationAllowed(p) || isBlocked(p, b) || isPaused(p, b) || !protocolAllowed(p, s)) return Tier.NONE;
         if (pingMs == null || pingMs < 0) return Tier.NONE;                 // нет пинга → только «Все»
         if ((speedMbps ?? 0.0) <= 0.0) return Tier.NONE;                    // пинг-без-скорости → только «Все»
         return isSpeedFresh(speedFreshAtMs, nowMs, s.liveFreshSec) && speedFreshAtMs >= freshFloorMs ? Tier.LIVE : Tier.PREVIOUS;

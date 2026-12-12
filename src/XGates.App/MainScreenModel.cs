@@ -50,6 +50,7 @@ public sealed record StatusInfo(
     bool speedMeasuring,     // проба идёт сейчас; иначе «замеряю» на плашке было бы неправдой
     bool tunnelOk,
     bool hidden,
+    bool locationHidden,
     bool blocked,
     bool problem,
     string message,
@@ -62,6 +63,10 @@ public sealed record MainSnapshot(
     IReadOnlyList<ServerRowInfo> prevMeasured,
     IReadOnlyList<ServerRowInfo> all,
     int hiddenCount,
+    string locationQuery,
+    IReadOnlyList<string> availableLocations,
+    int locationMatchCount,
+    string locationStatus,
     bool noProtocolsAllowed,
     IReadOnlyList<Protocol> hiddenLiveProtocols,
     string hiddenLiveHint,      // «Есть живые серверы, скрытые фильтром протоколов (…): N. Нажмите, чтобы показать их.»
@@ -148,6 +153,7 @@ public sealed class MainScreenModel : IDisposable
     private bool lastRunning;
     private CancellationTokenSource? ipDelay;
     private string remeasureStatus = "";
+    private string locationStatus = "";
     private bool remeasuring;
     private long testStartedMs;   // начало идущего полного теста: граница «Живых», пока он идёт
     private long liveFloorMs;     // то же для завершённого теста, см. LiveListPrefs
@@ -169,6 +175,7 @@ public sealed class MainScreenModel : IDisposable
         // Перерисовка по внешним состояниям (collectAsState в Kotlin).
         ProxyState.state.changed += onProxyChanged;
         SettingsStore.state.changed += onAnyChanged;
+        WinSettingsStore.state.changed += onAnyChanged;
         BlocklistStore.state.changed += onAnyChanged;
         BlocklistStore.stopWordsSuspended.changed += onAnyChanged;
         TunnelHealth.state.changed += onHealthChanged;
@@ -191,6 +198,7 @@ public sealed class MainScreenModel : IDisposable
         disposed = true;
         ProxyState.state.changed -= onProxyChanged;
         SettingsStore.state.changed -= onAnyChanged;
+        WinSettingsStore.state.changed -= onAnyChanged;
         BlocklistStore.state.changed -= onAnyChanged;
         BlocklistStore.stopWordsSuspended.changed -= onAnyChanged;
         TunnelHealth.state.changed -= onHealthChanged;
@@ -307,6 +315,21 @@ public sealed class MainScreenModel : IDisposable
         XrayProxyService.start(context, cfg, serverLabel(p, BlocklistStore.current()), SubscriptionManager.serverKey(p));
     }
 
+    /// <summary>Фильтр по заявленной в имени локации. Активный туннель не разрываем; текущий старый тест отменяем.</summary>
+    public void setLocation(string query) => ui(() =>
+    {
+        var q = query.Trim();
+        if (!WinSettingsStore.update(context, WinSettingsStore.current() with { locationQuery = q }))
+        {
+            locationStatus = "Не удалось записать win_settings.json. Локация не изменена.";
+            return;
+        }
+        locationStatus = "";
+        quickRace?.cancel();
+        if (fullTesting) fullHandle?.cancel();
+        MonitorCoordinator.wake();
+    });
+
     /// <summary>Подключение с записью в журнал СМЕНЫ активного сервера (причина: ручной выбор/автозапуск).</summary>
     public void connectServer(ServerProfile p, string cause) => ui(() => connectServerNow(p, cause));
 
@@ -330,7 +353,7 @@ public sealed class MainScreenModel : IDisposable
         var curKey = ProxyState.state.value.serverKey;
         var lastKey = LastServerStore.load(context);
         var known = servers
-            .Where(it => SubscriptionManager.serverKey(it) != curKey && (effPing(it) ?? 0) >= 0 &&
+            .Where(it => SubscriptionManager.serverKey(it) != curKey && (effPing(it) ?? 0) >= 0 && ServerFilter.locationAllowed(it) &&
                          !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl) && ServerFilter.protocolAllowed(it, settings))
             .DistinctBy(SubscriptionManager.serverKey)
             .OrderByDescending(it => SubscriptionManager.serverKey(it) == lastKey)
@@ -595,7 +618,7 @@ public sealed class MainScreenModel : IDisposable
                         var known = servers.Where(it =>
                         {
                             var k = SubscriptionManager.serverKey(it);
-                            return k != curKey && effPing(it) is >= 0 && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl);
+                            return k != curKey && effPing(it) is >= 0 && ServerFilter.locationAllowed(it) && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl);
                         }).DistinctBy(SubscriptionManager.serverKey).ToList();
                         if (known.Count < 3) onFastestNow(); else onFullTestNow(known);
                     }
@@ -655,7 +678,7 @@ public sealed class MainScreenModel : IDisposable
 
     /**
      * Автозапуск при старте (по умолчанию, отключаемо). Один раз за процесс. 1) МГНОВЕННАЯ СВЯЗЬ — последний
-     * успешный сервер (если в списке и не в стоп-листе/паузе); 2) ФОНОМ — посев/обновление подписок → полный тест.
+     * успешный сервер (если в списке и проходит фильтры локации/стоп-листа/паузы); 2) ФОНОМ — посев/обновление подписок → полный тест.
      */
     public void autoStart() => ui(() =>
     {
@@ -666,7 +689,7 @@ public sealed class MainScreenModel : IDisposable
             var lastKey = LastServerStore.load(context);
             var last = lastKey == null ? null : servers.FirstOrDefault(it => SubscriptionManager.serverKey(it) == lastKey);
             var bl = BlocklistStore.current();
-            if (last != null && !ServerFilter.isBlocked(last, bl) && !ServerFilter.isPaused(last, bl))
+            if (last != null && ServerFilter.locationAllowed(last) && !ServerFilter.isBlocked(last, bl) && !ServerFilter.isPaused(last, bl))
                 connectServerNow(last, "автозапуск (последний сервер)");
             else connectFirstAlive("автозапуск: первый живой");
         }
@@ -805,7 +828,8 @@ public sealed class MainScreenModel : IDisposable
         var nowMs = JavaSystem.currentTimeMillis();
 
         dumpFilterIfChanged(settings, blocklist);
-        var notBlocked = servers.Where(it => !ServerFilter.isBlocked(it, blocklist)).ToList();
+        var inLocation = servers.Where(ServerFilter.locationAllowed).ToList();
+        var notBlocked = inLocation.Where(it => !ServerFilter.isBlocked(it, blocklist)).ToList();
         var allowedServers = notBlocked.Where(it => ServerFilter.protocolAllowed(it, settings)).ToList();
         var pausedShownCount = allowedServers.Count(it => ServerFilter.isPaused(it, blocklist));
         var hiddenCount = servers.Count - allowedServers.Count + pausedShownCount;
@@ -847,6 +871,7 @@ public sealed class MainScreenModel : IDisposable
         }
 
         var activeHidden = activeServer != null && !ServerFilter.protocolAllowed(activeServer, settings);
+        var activeLocationHidden = activeServer != null && !ServerFilter.locationAllowed(activeServer);
         var activeBlocked = activeServer != null && ServerFilter.isBlocked(activeServer, blocklist);
         var healthLine =
             !proxy.running ? "" :
@@ -874,7 +899,8 @@ public sealed class MainScreenModel : IDisposable
             uploadMbps: activeUploadMbps,
             directDownMbps: ts.directDownMbps, tunnelDownMbps: ts.tunnelDownMbps, tunnelUpMbps: ts.tunnelUpMbps,
             flowDownMbps: ts.flowDownMbps, flowUpMbps: ts.flowUpMbps, flowAtMs: ts.flowAtMs,
-            liveMeasuredAtMs: ts.measuredAtMs, speedMeasuring: TunnelSpeed.measuring.value, tunnelOk: connConfirmed, hidden: activeHidden, blocked: activeBlocked,
+            liveMeasuredAtMs: ts.measuredAtMs, speedMeasuring: TunnelSpeed.measuring.value, tunnelOk: connConfirmed, hidden: activeHidden,
+            locationHidden: activeLocationHidden, blocked: activeBlocked,
             problem: proxy.running && health.phase is TunnelHealth.Phase.NO_INTERNET or TunnelHealth.Phase.RECOVERING or TunnelHealth.Phase.NO_SERVERS,
             message: proxy.message, paused: proxy.paused);
 
@@ -887,6 +913,10 @@ public sealed class MainScreenModel : IDisposable
             prevMeasured: prevMeasured.Select(p => row(p, 0, canBeActive: false)).ToList(),   // Kotlin: isActive = false
             all: shown.Select(p => row(p, 0)).ToList(),
             hiddenCount: hiddenCount,
+            locationQuery: WinSettingsStore.current().locationQuery.Trim(),
+            availableLocations: LocationFilter.declaredLocations(servers),
+            locationMatchCount: inLocation.Count,
+            locationStatus: locationStatus,
             noProtocolsAllowed: settings.allowedProtocols.Count == 0 && servers.Count > 0,
             hiddenLiveProtocols: hiddenLiveByProto.Count > 0 && alive.Count < 3 ? hiddenLiveProtocols : [],
             hiddenLiveHint: hiddenLiveByProto.Count > 0 && alive.Count < 3

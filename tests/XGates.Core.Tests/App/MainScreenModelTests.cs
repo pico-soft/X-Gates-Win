@@ -72,9 +72,12 @@ public sealed class MainScreenModelTests : IDisposable
 
     private MainSnapshot Snap() { ui.drain(); MainSnapshot? s = null; using var e = new ManualResetEventSlim(); ui.post(() => { s = model!.snapshot(); e.Set(); }); e.Wait(10_000); return s!; }
 
-    private void Import(params int[] ports)
+    private void Import(params int[] ports) => ImportNamed(ports.Select((p, i) => (p, $"srv{i}")).ToArray());
+
+    private void ImportNamed(params (int port, string name)[] entries)
     {
-        var body = string.Join("\n", ports.Select((p, i) => $"vless://{LocalTestNet.Uuid}@127.0.0.1:{p}?type=tcp&security=none#srv{i}"));
+        var body = string.Join("\n", entries.Select(it =>
+            $"vless://{LocalTestNet.Uuid}@127.0.0.1:{it.port}?type=tcp&security=none#{Uri.EscapeDataString(it.name)}"));
         var (_, r) = SubscriptionManager.addLocalFromBody(ctx, body, "local");
         Assert.True(r.ok, r.error);
         model = new MainScreenModel(ctx, ui);
@@ -120,6 +123,48 @@ public sealed class MainScreenModelTests : IDisposable
         Assert.DoesNotContain(s.alive, r => r.name == "srv0");
         var deadRow = Assert.Single(s.all, r => r.name == "srv0");
         Assert.Equal(-1, deadRow.pingMs);       // пинг ✗ сохранён в реестр
+    }
+
+    [Fact]
+    public void Location_filter_limits_fastest_and_keeps_active_outside_selection_connected()
+    {
+        int de = net.StartVlessServer(), nl = net.StartVlessServer();
+        ImportNamed((de, "🇩🇪 Германия · Frankfurt"), (nl, "🇳🇱 Нидерланды · Amsterdam"));
+        var initial = Snap();
+        Assert.Equal(2, initial.locationMatchCount);
+        Assert.Equal(["Германия", "Нидерланды"], initial.availableLocations);
+
+        model!.setLocation("  Германия  ");
+        var filtered = Snap();
+        Assert.Equal("Германия", filtered.locationQuery);
+        Assert.Equal(1, filtered.locationMatchCount);
+        Assert.Contains("Frankfurt", Assert.Single(filtered.all).name);
+        Assert.Equal(1, filtered.hiddenCount);
+
+        var measured = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var (savedQuick, savedExact) = (FullTestRunner.measureQuick, FullTestRunner.measureExact);
+        FullTestRunner.measureQuick = (_, p) => { measured.Add(p.remarks); return 5.0; };
+        FullTestRunner.measureExact = (_, p) => { measured.Add(p.remarks); return 5.0; };
+        try
+        {
+            model.onFastest();
+            Assert.True(WaitUntil(() => Snap().fullTesting, 5_000), "тест не стартовал");
+            Assert.True(WaitTestDone(), "тест не завершился: " + TestProgress.state.value.phase);
+            var deKey = SubscriptionManager.serverKey(SubscriptionManager.allServers(ctx).Single(p => p.remarks.Contains("Frankfurt")));
+            Assert.True(WaitUntil(() => ProxyState.state.value is { running: true } p && p.serverKey == deKey, 10_000), ProxyState.state.value.message);
+            Assert.Contains(measured, name => name.Contains("Frankfurt"));
+            Assert.DoesNotContain(measured, name => name.Contains("Amsterdam"));
+            Assert.Null(SubscriptionManager.allServers(ctx).Single(p => p.remarks.Contains("Amsterdam")).pingMs);
+            Assert.False(Snap().status.locationHidden);
+
+            model.setLocation("Нидерланды");
+            var outside = Snap();
+            Assert.True(outside.status.locationHidden);
+            Assert.Contains("Amsterdam", Assert.Single(outside.all).name);
+            Assert.Equal(deKey, ProxyState.state.value.serverKey);
+            Assert.True(ProxyState.state.value.running);
+        }
+        finally { (FullTestRunner.measureQuick, FullTestRunner.measureExact) = (savedQuick, savedExact); }
     }
 
     [Fact]

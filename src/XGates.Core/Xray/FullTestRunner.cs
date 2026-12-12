@@ -12,8 +12,8 @@ namespace XGates.Core.Xray;
 /**
  * Полный адаптивный тест (новый ЕДИНЫЙ порядок, ТЗ Elyor 2026-10-14). Порт 1:1 с xray/FullTestRunner.kt.
  *   Этап 0: ФЕТЧ подписок из сети (свежий список) — делает вызывающий (onFullTest) ДО run.
- *   Этап 1: ping ВСЕХ → отсев мёртвых (pingMs>=0), сорт по возр. пинга. Пока связи нет, откликнувшиеся сразу идут в
- *           [FirstAliveRace]: первый передавший данные становится активным, не дожидаясь конца пинга (ТЗ Elyor 2026-11-01).
+ *   Этап 1: ping ВСЕХ допущенных стоп-листом и локацией → отсев мёртвых (pingMs>=0), сорт по возр. пинга. Пока связи нет,
+ *           откликнувшиеся сразу идут в [FirstAliveRace]: первый передавший данные становится активным, не дожидаясь конца пинга.
  *   Этап 2: МИНИМАЛЬНЫЙ замер (~100 КБ) ВСЕХ живых. У кого throughput ≥ minGate (0.5 Мбит/с) — кандидат на точный
  *           замер; к ПЕРВОМУ живому сразу подключаемся (непрерывность, Пр.95). В «Живых» эти числа — «≈» (быстрые).
  *   Этап 3: ПОЛНЫЙ точный замер ТОПа прошедших minGate — лимит fullCap: 10 (обычный)/3 (экономия).
@@ -87,9 +87,9 @@ public static class FullTestRunner
 
         var pingByKey = new ConcurrentDictionary<string, int>();
 
-        // Заблокированных НЕ мерим (в отличие от отключённых по протоколу): блокировка — «не нужен вовсе».
+        // Не мерим заблокированные и неподходящие по выбранной локации (фильтр ДО ping/speed).
         var blocklist = BlocklistStore.current();
-        var testable = allServers.Where(it => !ServerFilter.isBlocked(it, blocklist)).ToList();
+        var testable = allServers.Where(it => !ServerFilter.isBlocked(it, blocklist) && ServerFilter.locationAllowed(it)).ToList();
 
         string key(ServerProfile p) => SubscriptionManager.serverKey(p);
         string label(ServerProfile p) => p.remarks.IfBlank(p.address);
@@ -215,7 +215,7 @@ public static class FullTestRunner
                         // тот же сервер: живой 2.67 vs temp-инстанс 68). Поэтому для РЕШЕНИЯ активный сервер меряем ТЕМ ЖЕ
                         // способом, что кандидата — свежим temp-инстансом (measureSpeed) → числа сравнимы. Активный «в норме»
                         // (≥ порога) → ИНКУМБЕНТ (Пр.90 «держать лучший ×N»); иначе — честный текст + прежний ранний коннект.
-                        var activeProfile = allServers.FirstOrDefault(it => key(it) == activeServerKey);
+                        var activeProfile = allServers.FirstOrDefault(it => key(it) == activeServerKey && ServerFilter.locationAllowed(it));
                         var activeMbps = activeProfile != null && !Volatile.Read(ref cancelled)
                             ? measureExact(appCtx, activeProfile) : -1.0;
                         if (activeProfile != null && activeMbps > 0.0) onSpeedResult(activeProfile, activeMbps, true);   // measureSpeed — полный; в «Живые»

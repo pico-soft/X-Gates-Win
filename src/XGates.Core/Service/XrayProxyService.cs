@@ -212,14 +212,13 @@ public static class XrayProxyService
             {
                 var lastKey = LastServerStore.load(a);
                 var profile = lastKey == null ? null : SubscriptionManager.allServers(a).FirstOrDefault(it => SubscriptionManager.serverKey(it) == lastKey);
-                // Пр.137: последний сервер оказался в стоп-листе/на паузе — авто-подъём НЕ поднимает заблокированный,
-                // берём лучшую незаблокированную замену по сохранённым данным. Нет замены — ниже «поднимать нечем».
+                // Последний сервер вне локации, в стоп-листе или на паузе — авто-подъём берёт годную замену.
                 if (profile != null)
                 {
                     var bl = BlocklistStore.current();
-                    if (ServerFilter.isBlocked(profile, bl) || ServerFilter.isPaused(profile, bl))
+                    if (!ServerFilter.locationAllowed(profile) || ServerFilter.isBlocked(profile, bl) || ServerFilter.isPaused(profile, bl))
                     {
-                        MonitorLog.@event(a, "monitor", "Последний сервер в стоп-листе — беру замену", ServerLabels.full(profile));
+                        MonitorLog.@event(a, "monitor", "Последний сервер не проходит фильтры — беру замену", ServerLabels.full(profile));
                         profile = SubscriptionManager.bestSavedSelectable(a);
                     }
                 }
@@ -447,7 +446,7 @@ public static class XrayProxyService
             if (profile != null)
             {
                 var bl = BlocklistStore.current();
-                if (ServerFilter.isBlocked(profile, bl) || ServerFilter.isPaused(profile, bl))
+                if (!ServerFilter.locationAllowed(profile) || ServerFilter.isBlocked(profile, bl) || ServerFilter.isPaused(profile, bl))
                     profile = SubscriptionManager.bestSavedSelectable(a);
             }
             string? config = null;

@@ -404,7 +404,7 @@ public static class NetworkMonitor
                             !MonitorCoordinator.fullTestRunning && !MonitorCoordinator.monitorSearchRunning)
                         {
                             var activeKey = ProxyState.state.value.serverKey;
-                            var whiteKeys = SubscriptionManager.allServers(app).Select(SubscriptionManager.serverKey).ToHashSet();
+                            var whiteKeys = SubscriptionManager.allServers(app).Where(ServerFilter.locationAllowed).Select(SubscriptionManager.serverKey).ToHashSet();
                             if (activeKey == null || !whiteKeys.Contains(activeKey))
                             {
                                 MonitorLog.@event(app, "net", "Режим белых списков включён — сразу ищу сервер из белых списков",
@@ -425,10 +425,10 @@ public static class NetworkMonitor
                     runCatching(() => { WhiteListDetector.evaluate(app, tunnelForeignOk: false); });
                 }
                 // Пр.146/147: фоновое обновление ВСЕХ включённых подписок. Обычно раз в 30 мин; но если пул сильно
-                // деградировал (живых по пингу < DEGRADED_LIVE_SHARE_PCT% от всех) — ЧАЩЕ, раз в 5 мин, пока доля не
-                // поднимется (ищем свежие серверы). Не во время ручного теста и не в разгар восстановления.
+                // деградировал (живых по пингу < DEGRADED_LIVE_SHARE_PCT% от всех в выбранной локации) — ЧАЩЕ, раз в 5 мин,
+                // пока доля не поднимется (ищем свежие серверы). Не во время ручного теста и не в разгар восстановления.
                 {
-                    var allSrv = SubscriptionManager.allServers(app);
+                    var allSrv = SubscriptionManager.allServers(app).Where(ServerFilter.locationAllowed).ToList();
                     var total = allSrv.Count;
                     var live = allSrv.Where(it => (it.pingMs ?? -1) >= 0).ToList();
                     var liveShare = live.Count;
@@ -812,7 +812,7 @@ public static class NetworkMonitor
     }
 
     private static bool allowedCandidate(ServerProfile it, AppSettings s, Blocklist bl) =>
-        ServerFilter.protocolAllowed(it, s) && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl);
+        ServerFilter.locationAllowed(it) && ServerFilter.protocolAllowed(it, s) && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl);
 
     /**
      * ЛЕСТНИЦА ВОССТАНОВЛЕНИЯ (Пр.95.C, ТЗ Elyor 2026-09-21). ТОЛЬКО по подтверждённому обрыву активного (grace истёк):

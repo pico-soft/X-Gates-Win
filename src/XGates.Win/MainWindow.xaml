@@ -92,6 +92,8 @@
                             <TextBlock x:Name="StatusBlocked" FontSize="12" FontWeight="Bold" TextWrapping="Wrap"
                                        Text="⛔ Активный сервер в стоп-листе. Живое соединение НЕ разрываем — переключиться: кнопка «Самый быстрый»." />
                             <TextBlock x:Name="StatusHidden" FontSize="12" FontWeight="Bold" Text="⚠ протокол скрыт настройками" />
+                            <TextBlock x:Name="StatusLocation" FontSize="12" FontWeight="Bold" TextWrapping="Wrap"
+                                       Text="⚠ Активный сервер вне выбранной локации. Живое соединение не разрываем — нажмите «Самый быстрый» для смены." />
                             <TextBlock x:Name="StatusSubtitle" FontSize="12" TextWrapping="Wrap" />
                             <TextBlock x:Name="StatusIp" FontWeight="Bold" Cursor="Hand" ToolTip="Обновить" MouseLeftButtonUp="OnRefreshIp" />
                             <TextBlock x:Name="StatusMessage" FontSize="12" TextWrapping="Wrap" />
@@ -111,6 +113,24 @@
                             <TextBlock TextWrapping="Wrap" VerticalAlignment="Center" Text="Включены «Белые списки»: рабочих серверов не было — подключены серверы белого списка." />
                         </DockPanel>
                     </Border>
+
+                    <!-- Локация — только по исходному имени сервера, без GeoIP и без раздельной маршрутизации. -->
+                    <StackPanel Margin="0,10,0,0">
+                        <TextBlock Text="Локация сервера" FontWeight="Bold" />
+                        <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ComboBox x:Name="LocationChoice" IsEditable="True" IsTextSearchEnabled="False" MinWidth="140"
+                                      KeyDown="OnLocationKeyDown"
+                                      ToolTip="Страна, код, флаг или любое слово из имени сервера" />
+                            <Button Grid.Column="1" Content="Применить" Click="OnApplyLocation" Margin="6,0,0,0" Padding="8,2" />
+                            <Button Grid.Column="2" Content="Все" Click="OnClearLocation" Margin="6,0,0,0" Padding="8,2" ToolTip="Показать серверы всех локаций" />
+                        </Grid>
+                        <TextBlock x:Name="LocationHint" Foreground="{DynamicResource Gray}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" />
+                    </StackPanel>
 
                     <!-- ДЕЙСТВИЯ (ActionsBar) -->
                     <WrapPanel Margin="0,10,0,4">

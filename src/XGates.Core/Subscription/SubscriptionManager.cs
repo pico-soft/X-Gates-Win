@@ -446,17 +446,16 @@ public static partial class SubscriptionManager
     }
 
     /**
-     * Пр.137: ЛУЧШИЙ сервер, пригодный для АВТО-восстановления — НЕ в стоп-листе, НЕ на паузе, протокол разрешён.
+     * ЛУЧШИЙ сервер, пригодный для АВТО-восстановления — подходит по локации, НЕ в стоп-листе, НЕ на паузе, протокол разрешён.
      * Приоритет: по известной скорости (быстрые первыми), затем по пингу (живые первыми). Нужен, когда
-     * «последний сервер» оказался в стоп-листе: авто-подъём (автозапуск / после убийства системой / после
-     * перезагрузки) НЕ должен поднимать заблокированный сервер. null — годной замены нет.
+     * «последний сервер» не проходит фильтры: авто-подъём не должен обходить выбор пользователя. null — годной замены нет.
      */
     public static ServerProfile? bestSavedSelectable(Context context)
     {
         var s = SettingsStore.current();
         var bl = BlocklistStore.current();
         return allServers(context)
-            .Where(it => ServerFilter.protocolAllowed(it, s) && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl))
+            .Where(it => ServerFilter.locationAllowed(it) && ServerFilter.protocolAllowed(it, s) && !ServerFilter.isBlocked(it, bl) && !ServerFilter.isPaused(it, bl))
             .OrderByDescending(it => it.speedMbps ?? 0.0).ThenBy(it => it.pingMs ?? int.MaxValue)   // стабильная сортировка, как sortedWith
             .FirstOrDefault();
     }

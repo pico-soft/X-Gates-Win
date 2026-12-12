@@ -37,6 +37,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer redraw;
     private bool dirty = true, closing;
     private string? coreVersion;   // версия ядра — один раз (Kotlin: remember { coreVersion() }), не на каждой перерисовке
+    private IReadOnlyList<string> renderedLocations = [];
 
     public event Action? hiddenToTray;   // закрыли крестиком → в трей
     public event Action? minimized;      // свернули на панель задач
@@ -185,6 +186,7 @@ public partial class MainWindow : Window
         StatusLine.Visibility = V(StatusLine.Text.Length > 0);
         StatusBlocked.Visibility = V(st.running && st.blocked);
         StatusHidden.Visibility = V(st.running && st.hidden);
+        StatusLocation.Visibility = V(st.running && st.locationHidden);
         StatusSubtitle.Text = !st.running || st.pingMs is not int pm ? "" :
             pm < 0 ? "Сервер не отвечает на проверку" : $"Отклик {pm} мс" + (st.pingAge.Length > 0 ? $" ({st.pingAge})" : "");
         StatusSubtitle.Visibility = V(StatusSubtitle.Text.Length > 0);
@@ -204,6 +206,20 @@ public partial class MainWindow : Window
         StopWordsLine.FontWeight = s.stopWordsSuspended ? FontWeights.Bold : FontWeights.Normal;
         WhiteListBanner.Visibility = V(s.whiteListModeActive);
 
+        if (!renderedLocations.SequenceEqual(s.availableLocations))
+        {
+            var typed = LocationChoice.Text;
+            LocationChoice.ItemsSource = s.availableLocations;
+            renderedLocations = s.availableLocations;
+            if (LocationChoice.IsKeyboardFocusWithin) LocationChoice.Text = typed;
+        }
+        if (!LocationChoice.IsKeyboardFocusWithin && LocationChoice.Text != s.locationQuery) LocationChoice.Text = s.locationQuery;
+        LocationHint.Text = s.locationStatus.Length > 0 ? s.locationStatus :
+            s.locationQuery.Length == 0 ? "Страна, город или слово из исходного имени. Это заявленная в подписке локация, не проверка фактического IP." :
+            s.locationMatchCount == 0 ? $"Нет совпадений для «{s.locationQuery}». Поиск идёт по исходным именам серверов." :
+            $"Подходит серверов: {s.locationMatchCount}. Локация заявлена в подписке; фактический IP не проверяется.";
+        LocationHint.Foreground = s.locationStatus.Length > 0 || s.locationQuery.Length > 0 && s.locationMatchCount == 0 ? R("ErrorText") : R("Gray");
+
         var busy = s.fullTesting || s.refreshingSubs;
         FastestButton.Content = busy ? (s.refreshingSubs ? "■  Обновление…" : "■  Прервать") : "▶  Самый быстрый";
         StopButton.Visibility = V(st.running);
@@ -221,7 +237,9 @@ public partial class MainWindow : Window
         HiddenLiveNote.Visibility = V(s.hiddenLiveHint.Length > 0);
         HiddenLiveNote.Text = s.hiddenLiveHint;
         sync(liveRows, s.alive);
-        LiveEmpty.Text = s.serversEmpty ? "Список пуст — обновите подписку." : "Запусти тест кнопкой «Самый быстрый».";
+        LiveEmpty.Text = s.serversEmpty ? "Список пуст — обновите подписку." :
+            s.locationQuery.Length > 0 && s.locationMatchCount == 0 ? "По выбранной локации совпадений нет. Измените запрос или нажмите «Все»." :
+            "Запусти тест кнопкой «Самый быстрый».";
         LiveEmpty.Visibility = V(s.alive.Count == 0);
         PrevBox.Visibility = V(s.prevMeasured.Count > 0);
         PrevExpander.Header = $"Ранее измеренные ({s.prevMeasured.Count})";
@@ -291,6 +309,14 @@ public partial class MainWindow : Window
     // ═════════════ Главная: действия ═════════════
     private static RowView? rowOf(object sender) => (sender as FrameworkElement)?.Tag as RowView;
     private void OnShowHiddenProtocols(object sender, MouseButtonEventArgs e) => main.showHiddenProtocols();
+    private void OnApplyLocation(object sender, RoutedEventArgs e) => main.setLocation(LocationChoice.Text);
+    private void OnClearLocation(object sender, RoutedEventArgs e) { LocationChoice.Text = ""; main.setLocation(""); }
+    private void OnLocationKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        main.setLocation(LocationChoice.Text);
+        e.Handled = true;
+    }
 
     private void OnRowDetails(object sender, MouseButtonEventArgs e)
     {
