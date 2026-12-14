@@ -17,9 +17,9 @@
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Background="Transparent" Cursor="Hand"
-                                AutomationProperties.AutomationId="ServerDetails"
                                 Tag="{Binding}" MouseLeftButtonUp="OnRowDetails" ToolTip="Подробности">
-                        <TextBlock Text="{Binding Title}" FontWeight="{Binding TitleWeight}" Foreground="{Binding TitleBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding Title}" AutomationProperties.AutomationId="ServerDetails"
+                                   FontWeight="{Binding TitleWeight}" Foreground="{Binding TitleBrush}" TextWrapping="Wrap" />
                         <TextBlock Text="{Binding Caption}" Foreground="{DynamicResource Gray}" FontSize="11" TextWrapping="Wrap"
                                    Visibility="{Binding CaptionVisibility}" />
                         <TextBlock Text="{Binding PingText}" Foreground="{DynamicResource Gray}" FontSize="11" Visibility="{Binding PingVisibility}" />
