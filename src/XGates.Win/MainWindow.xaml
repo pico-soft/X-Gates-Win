@@ -115,9 +115,18 @@
                         </DockPanel>
                     </Border>
 
-                    <!-- Локация — только по исходному имени сервера, без GeoIP и без раздельной маршрутизации. -->
+                    <!-- Локация: по заявленному имени либо по сохранённой стране фактического выходного IP. -->
                     <StackPanel Margin="0,10,0,0">
-                        <TextBlock Text="Локация сервера" FontWeight="Bold" />
+                        <DockPanel>
+                            <TextBlock Text="Локация сервера" FontWeight="Bold" VerticalAlignment="Center" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <RadioButton x:Name="LocationNameMode" AutomationProperties.AutomationId="LocationNameMode"
+                                             GroupName="LocationMode" Content="По названию" Checked="OnLocationNameMode" Margin="8,0,0,0" />
+                                <RadioButton x:Name="LocationIpMode" AutomationProperties.AutomationId="LocationIpMode"
+                                             GroupName="LocationMode" Content="По IP" Checked="OnLocationIpMode" Margin="10,0,0,0"
+                                             ToolTip="Страна определяется через временное соединение каждого сервера и сохраняется" />
+                            </StackPanel>
+                        </DockPanel>
                         <Grid Margin="0,4,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -130,7 +139,7 @@
                             <Button Grid.Column="1" Content="Применить" Click="OnApplyLocation" Margin="6,0,0,0" Padding="8,2" />
                             <Button Grid.Column="2" Content="Все" Click="OnClearLocation" Margin="6,0,0,0" Padding="8,2" ToolTip="Показать серверы всех локаций" />
                         </Grid>
-                        <TextBlock x:Name="LocationHint" Foreground="{DynamicResource Gray}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        <TextBlock x:Name="LocationHint" AutomationProperties.AutomationId="LocationHint" Foreground="{DynamicResource Gray}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" />
                     </StackPanel>
 
                     <!-- ДЕЙСТВИЯ (ActionsBar) -->

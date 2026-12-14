@@ -22,8 +22,14 @@ public static class ServerFilter
     /** Протокол разрешён настройками. */
     public static bool protocolAllowed(ServerProfile p, AppSettings s) => s.allowedProtocols.Contains(p.protocol);
 
-    /** Windows-фильтр по локации, которую провайдер указал в исходном имени сервера. */
-    public static bool locationAllowed(ServerProfile p) => LocationFilter.matches(p, WinSettingsStore.current().locationQuery);
+    /** Пустая локация не ограничивает выбор; в IP-режиме известная страна требует подтверждённого совпадения. */
+    public static bool locationAllowed(ServerProfile p)
+    {
+        var settings = WinSettingsStore.current();
+        return settings.locationMode == LocationMode.IP
+            ? LocationFilter.matchesExitCountry(p, settings.locationQuery)
+            : LocationFilter.matches(p, settings.locationQuery);
+    }
 
     /**
      * ЧЕТВЁРТЫЙ отсев — стоп-лист: заблокирован по слову в ИМЕНИ или точечно по serverKey.

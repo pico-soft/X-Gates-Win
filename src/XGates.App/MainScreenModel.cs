@@ -1,6 +1,7 @@
 using XGates.Core.Compat;
 using XGates.Core.Crash;
 using XGates.Core.Monitor;
+using XGates.Core.Net;
 using XGates.Core.Platform;
 using XGates.Core.Service;
 using XGates.Core.Settings;
@@ -64,6 +65,8 @@ public sealed record MainSnapshot(
     IReadOnlyList<ServerRowInfo> all,
     int hiddenCount,
     string locationQuery,
+    LocationMode locationMode,
+    int locationPendingCount,
     IReadOnlyList<string> availableLocations,
     int locationMatchCount,
     string locationStatus,
@@ -115,6 +118,10 @@ public sealed class MainScreenModel : IDisposable
     private readonly Context context;
     private readonly IUiThread uiThread;
     private readonly Timer reloadTimer, ipTimer;
+    private readonly ExitLocationDiscovery exitLocations;
+    private ExitLocationDiscovery.Handle? exitLocationRun;
+    private bool connectEarlyFromLocations;
+    private bool earlyLocationConnected;
     private bool disposed;
 
     /// <summary>Автозапуск — один раз за процесс (Kotlin: top-level autoStartDone).</summary>
@@ -165,6 +172,7 @@ public sealed class MainScreenModel : IDisposable
     {
         this.context = context;
         uiThread = ui;
+        exitLocations = new ExitLocationDiscovery(context);
         servers = SubscriptionManager.allServers(context);
         sources = SubscriptionManager.sources(context);
         liveFloorMs = LiveListPrefs.floorMs(context);
@@ -176,6 +184,8 @@ public sealed class MainScreenModel : IDisposable
         ProxyState.state.changed += onProxyChanged;
         SettingsStore.state.changed += onAnyChanged;
         WinSettingsStore.state.changed += onAnyChanged;
+        ExitLocationStore.state.changed += onAnyChanged;
+        ExitLocationDiscovery.state.changed += onAnyChanged;
         BlocklistStore.state.changed += onAnyChanged;
         BlocklistStore.stopWordsSuspended.changed += onAnyChanged;
         TunnelHealth.state.changed += onHealthChanged;
@@ -196,9 +206,12 @@ public sealed class MainScreenModel : IDisposable
     public void Dispose()
     {
         disposed = true;
+        exitLocations.cancel();
         ProxyState.state.changed -= onProxyChanged;
         SettingsStore.state.changed -= onAnyChanged;
         WinSettingsStore.state.changed -= onAnyChanged;
+        ExitLocationStore.state.changed -= onAnyChanged;
+        ExitLocationDiscovery.state.changed -= onAnyChanged;
         BlocklistStore.state.changed -= onAnyChanged;
         BlocklistStore.stopWordsSuspended.changed -= onAnyChanged;
         TunnelHealth.state.changed -= onHealthChanged;
@@ -315,11 +328,15 @@ public sealed class MainScreenModel : IDisposable
         XrayProxyService.start(context, cfg, serverLabel(p, BlocklistStore.current()), SubscriptionManager.serverKey(p));
     }
 
-    /// <summary>Фильтр по заявленной в имени локации. Активный туннель не разрываем; текущий старый тест отменяем.</summary>
-    public void setLocation(string query) => ui(() =>
+    /// <summary>Смена фильтра не разрывает активный туннель, но отменяет устаревший подбор и полный тест.</summary>
+    public void setLocation(string query) => ui(() => updateLocation(WinSettingsStore.current() with { locationQuery = query.Trim() }));
+
+    public void setLocationMode(LocationMode mode) => ui(() => updateLocation(WinSettingsStore.current() with { locationMode = mode }));
+
+    private void updateLocation(WinSettings next)
     {
-        var q = query.Trim();
-        if (!WinSettingsStore.update(context, WinSettingsStore.current() with { locationQuery = q }))
+        if (next == WinSettingsStore.current()) return;
+        if (!WinSettingsStore.update(context, next))
         {
             locationStatus = "Не удалось записать win_settings.json. Локация не изменена.";
             return;
@@ -328,7 +345,7 @@ public sealed class MainScreenModel : IDisposable
         quickRace?.cancel();
         if (fullTesting) fullHandle?.cancel();
         MonitorCoordinator.wake();
-    });
+    }
 
     /// <summary>Подключение с записью в журнал СМЕНЫ активного сервера (причина: ручной выбор/автозапуск).</summary>
     public void connectServer(ServerProfile p, string cause) => ui(() => connectServerNow(p, cause));
@@ -389,7 +406,16 @@ public sealed class MainScreenModel : IDisposable
             var ip = ExternalIpChecker.fetch(tunnel: owner);
             var nowMs = JavaSystem.currentTimeMillis();
             if (ip != null)
+            {
                 ProxyState.ifCurrent(owner, () => TunnelHealth.ok(ip, nowMs, owner.serverKey));
+                if (WinSettingsStore.current().locationMode == LocationMode.IP && ExitLocationStore.countryCode(owner.serverKey) == null)
+                {
+                    var country = ExitLocationChecker.detect(new HttpRoute.Socks("127.0.0.1", XrayConfig.SOCKS_PORT));
+                    var active = SubscriptionManager.allServers(context).FirstOrDefault(it => SubscriptionManager.serverKey(it) == owner.serverKey);
+                    if (country != null && active != null)
+                        ProxyState.ifCurrent(owner, () => ExitLocationStore.record(context, active, country.countryCode, country.source));
+                }
+            }
             else
                 ProxyState.ifCurrent(owner, () =>
                 {
@@ -400,15 +426,21 @@ public sealed class MainScreenModel : IDisposable
         }, "refresh-ip");
     }
 
-    /// <summary>Обновить ВСЕ включённые источники. Одна упавшая не роняет прочие. Отменяемо.</summary>
+    /// <summary>Обновить источники и параллельно определить неизвестные выходные страны на отдельных временных ядрах.</summary>
     public void onRefreshAll(Action? onComplete = null) => ui(() => onRefreshAllNow(onComplete));
 
-    private void onRefreshAllNow(Action? onComplete)
+    private void onRefreshAllNow(Action? onComplete, bool connectEarly = false)
     {
         if (refreshingSubs) return;
         var hasUrl = sources.Any(it => it.enabled && it.url.IsNotBlank());
         if (!hasUrl) { subStatus = "Нет включённых подписок для обновления"; return; }
         refreshingSubs = true; subRefreshCancel = false;
+        connectEarlyFromLocations = connectEarly;
+        earlyLocationConnected = false;
+        ExitLocationDiscovery.Handle? discovery = null;
+        discovery = exitLocations.run(WinSettingsStore.current().locationQuery, (p, _) => tryEarlyLocationConnect(p, discovery));
+        exitLocationRun = discovery;
+        discovery.offer(servers);
         CrashContext.set("обновление всех источников");
         TestProgress.startIndeterminate("Обновляю подписки…");
         KThread.start(() =>
@@ -418,17 +450,54 @@ public sealed class MainScreenModel : IDisposable
                 {
                     TestProgress.phase($"{src.name}: " + (sum.ok ? "обновлена" : "не удалось обновить"));
                     reloadSources();
+                    if (sum.ok)
+                    {
+                        reloadServers();
+                        discovery.offer(servers);
+                    }
                 }));
             var okN = res.Values.Count(it => it.ok); var failN = res.Values.Count(it => !it.ok);
             ui(() =>
             {
+                reloadSources(); reloadServers();
+                discovery.offer(servers);
+                discovery.complete();
                 refreshingSubs = false;
                 TestProgress.finish(subRefreshCancel ? "Обновление прервано" : SubscriptionsModel.refreshedText(okN, failN));
-                reloadSources(); reloadServers();
-                if (!subRefreshCancel) onComplete?.Invoke();   // цепочка автозапуска: тест по свежему списку
+                if (subRefreshCancel) { discovery.cancel(); return; }
+                if (onComplete == null) return;
+                if (!strictExitSelection()) { onComplete.Invoke(); return; }
+                continueAfterExitLocations(discovery, onComplete);
             });
         }, "refresh-all");
     }
+
+    private bool strictExitSelection()
+    {
+        var settings = WinSettingsStore.current();
+        return settings.locationMode == LocationMode.IP && LocationFilter.countryCode(settings.locationQuery) != null;
+    }
+
+    private void continueAfterExitLocations(ExitLocationDiscovery.Handle discovery, Action onComplete) =>
+        KThread.start(() =>
+        {
+            while (!discovery.wait(100) && strictExitSelection() && !subRefreshCancel) { }
+            ui(() =>
+            {
+                if (ReferenceEquals(exitLocationRun, discovery) && !subRefreshCancel) onComplete();
+            });
+        }, "exit-location-wait");
+
+    private void tryEarlyLocationConnect(ServerProfile profile, ExitLocationDiscovery.Handle? discovery) => ui(() =>
+    {
+        if (!connectEarlyFromLocations || earlyLocationConnected || !ReferenceEquals(exitLocationRun, discovery) ||
+            !FirstAliveRace.tunnelNeeded() || !ServerFilter.locationAllowed(profile)) return;
+        var blocklist = BlocklistStore.current();
+        if (ServerFilter.isBlocked(profile, blocklist) || ServerFilter.isPaused(profile, blocklist) ||
+            !ServerFilter.protocolAllowed(profile, SettingsStore.current())) return;
+        earlyLocationConnected = true;
+        connectServerNow(profile, "первый подтверждённый сервер выбранной страны");
+    });
 
     /// <summary>Полный адаптивный тест; [serverList] != null → по заданному списку (перебор из «Проверить»).</summary>
     public void onFullTest(IReadOnlyList<ServerProfile>? serverList = null) => ui(() => onFullTestNow(serverList));
@@ -523,12 +592,16 @@ public sealed class MainScreenModel : IDisposable
             checkCancel = true; ServerSpeedTester.abortCurrentMeasure(); checking = false; MonitorCoordinator.fullTestRunning = false; checkStatus = "";
         }
         var hasUrl = sources.Any(it => it.enabled && it.url.IsNotBlank());
-        if (hasUrl) { connectFirstAlive("самый быстрый: первый живой"); onRefreshAllNow(onComplete: () => onFullTestNow(null)); }
+        if (hasUrl) { connectFirstAlive("самый быстрый: первый живой"); onRefreshAllNow(onComplete: () => onFullTestNow(null), connectEarly: true); }
         else onFullTestNow(null);
     }
 
     /// <summary>Кнопка «Прервать»: на обновлении подписок — флаг, на тесте — отмена теста.</summary>
-    public void onCancel() => ui(() => { if (refreshingSubs) subRefreshCancel = true; else onCancelFullNow(); });
+    public void onCancel() => ui(() =>
+    {
+        if (refreshingSubs) { subRefreshCancel = true; exitLocationRun?.cancel(); }
+        else onCancelFullNow();
+    });
 
     private void onCancelFullNow()
     {
@@ -707,7 +780,7 @@ public sealed class MainScreenModel : IDisposable
             {
                 reloadSources(); reloadServers();
                 if (justSeeded) onFullTestNow(null);
-                else if (hasSubs) onRefreshAllNow(onComplete: () => onFullTestNow(null));
+                else if (hasSubs) onRefreshAllNow(onComplete: () => onFullTestNow(null), connectEarly: true);
                 else onFullTestNow(null);
             });
         }, "auto-start");
@@ -914,7 +987,11 @@ public sealed class MainScreenModel : IDisposable
             all: shown.Select(p => row(p, 0)).ToList(),
             hiddenCount: hiddenCount,
             locationQuery: WinSettingsStore.current().locationQuery.Trim(),
-            availableLocations: LocationFilter.declaredLocations(servers),
+            locationMode: WinSettingsStore.current().locationMode,
+            locationPendingCount: ExitLocationDiscovery.state.value.running ? ExitLocationDiscovery.state.value.pending : 0,
+            availableLocations: WinSettingsStore.current().locationMode == LocationMode.IP
+                ? LocationFilter.availableLocations(servers)
+                : LocationFilter.declaredLocations(servers),
             locationMatchCount: inLocation.Count,
             locationStatus: locationStatus,
             noProtocolsAllowed: settings.allowedProtocols.Count == 0 && servers.Count > 0,

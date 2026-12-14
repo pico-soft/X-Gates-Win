@@ -2,7 +2,7 @@ using XGates.Core.Xray.Link;
 
 namespace XGates.Core.Xray;
 
-/// <summary>Фильтр по локации, заявленной провайдером в имени сервера; фактическую географию IP не определяет.</summary>
+/// <summary>Фильтры по заявленной в имени стране и по сохранённому результату фактического выходного IP.</summary>
 public static class LocationFilter
 {
     private sealed record Country(string name, string code, IReadOnlyList<string> aliases, string flag);
@@ -106,6 +106,11 @@ public static class LocationFilter
             c.flag == query.Trim() || c.aliases.Contains(q));
     }
 
+    public static string? countryCode(string? query) => query == null ? null : countryForQuery(query)?.code;
+
+    public static string? countryName(string? code) =>
+        code == null ? null : COUNTRIES.FirstOrDefault(it => it.code.Equals(code, StringComparison.OrdinalIgnoreCase))?.name;
+
     public static bool matches(ServerProfile profile, string? query)
     {
         var q = normalize(query ?? "");
@@ -113,6 +118,15 @@ public static class LocationFilter
         var name = normalize(profile.remarks);
         var country = countryForQuery(q);
         return country != null ? matchesCountry(name, country) : name.Contains(q, StringComparison.Ordinal);
+    }
+
+    public static bool matchesExitCountry(ServerProfile profile, string? query)
+    {
+        var q = normalize(query ?? "");
+        if (q.Length == 0) return true;
+        var country = countryForQuery(q);
+        if (country == null) return normalize(profile.remarks).Contains(q, StringComparison.Ordinal);
+        return country.code.Equals(ExitLocationStore.countryCode(profile), StringComparison.OrdinalIgnoreCase);
     }
 
     public static IReadOnlyList<string> declaredLocations(IEnumerable<ServerProfile> servers)
@@ -125,5 +139,22 @@ public static class LocationFilter
                 if (matchesCountry(name, country)) found.Add(country.name);
         }
         return found.OrderBy(it => it, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static IReadOnlyList<string> availableLocations(IEnumerable<ServerProfile> servers)
+    {
+        var found = declaredLocations(servers).ToHashSet(StringComparer.Ordinal);
+        foreach (var p in servers)
+            if (countryName(ExitLocationStore.countryCode(p)) is { } name) found.Add(name);
+        return found.OrderBy(it => it, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static int discoveryPriority(ServerProfile profile, string? query)
+    {
+        var country = query == null ? null : countryForQuery(query);
+        if (country == null) return 1;
+        var name = normalize(profile.remarks);
+        if (matchesCountry(name, country)) return 0;
+        return COUNTRIES.Any(it => matchesCountry(name, it)) ? 2 : 1;
     }
 }

@@ -4,10 +4,12 @@ using XGates.Core.Xray;
 
 namespace XGates.Core.Settings;
 
+public enum LocationMode { NAME, IP }
+
 /// <summary>
 /// Настройки, которых НЕТ в Android-версии (Windows-специфика). Отдельный файл win_settings.json, чтобы settings.json
 /// оставался байт в байт совместим с Android (паритет, StoreCompatTests). Сейчас: порты локального прокси (§13.7),
-/// фрагментация ClientHello, тема и фильтр по заявленной в имени сервера локации.
+/// фрагментация ClientHello, тема и фильтр локации по имени либо по подтверждённому выходному IP.
 /// Автозапуск при входе в Windows здесь НЕ хранится — его источник правды сам реестр (HKCU\…\Run), чтобы
 /// флажок не расходился с фактом.
 /// </summary>
@@ -18,6 +20,7 @@ public sealed record WinSettings
     [JsonPropertyName("tlsFragment")] public bool tlsFragment { get; init; }
     [JsonPropertyName("darkTheme")] public bool darkTheme { get; init; }
     [JsonPropertyName("locationQuery")] public string locationQuery { get; init; } = "";
+    [JsonPropertyName("locationMode")] public LocationMode locationMode { get; init; } = LocationMode.NAME;
 }
 
 public static class WinSettingsStore

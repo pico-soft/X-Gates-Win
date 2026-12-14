@@ -214,11 +214,22 @@ public partial class MainWindow : Window
             if (LocationChoice.IsKeyboardFocusWithin) LocationChoice.Text = typed;
         }
         if (!LocationChoice.IsKeyboardFocusWithin && LocationChoice.Text != s.locationQuery) LocationChoice.Text = s.locationQuery;
+        LocationNameMode.IsChecked = s.locationMode == LocationMode.NAME;
+        LocationIpMode.IsChecked = s.locationMode == LocationMode.IP;
+        var locationChecking = s.locationMode == LocationMode.IP && s.locationQuery.Length > 0 && s.locationPendingCount > 0;
         LocationHint.Text = s.locationStatus.Length > 0 ? s.locationStatus :
-            s.locationQuery.Length == 0 ? "Страна, город или слово из исходного имени. Это заявленная в подписке локация, не проверка фактического IP." :
-            s.locationMatchCount == 0 ? $"Нет совпадений для «{s.locationQuery}». Поиск идёт по исходным именам серверов." :
-            $"Подходит серверов: {s.locationMatchCount}. Локация заявлена в подписке; фактический IP не проверяется.";
-        LocationHint.Foreground = s.locationStatus.Length > 0 || s.locationQuery.Length > 0 && s.locationMatchCount == 0 ? R("ErrorText") : R("Gray");
+            s.locationMode == LocationMode.NAME
+                ? s.locationQuery.Length == 0 ? "Страна, город или слово из исходного имени. Это заявленная в подписке локация, не проверка фактического IP." :
+                    s.locationMatchCount == 0 ? $"Нет совпадений для «{s.locationQuery}». Поиск идёт по исходным именам серверов." :
+                    $"Подходит серверов: {s.locationMatchCount}. Локация заявлена в подписке; фактический IP не проверяется."
+                : s.locationQuery.Length == 0
+                    ? s.locationPendingCount > 0
+                        ? $"Определяем страны по выходному IP: проверяется {s.locationPendingCount}. Все серверы доступны, подключение не ждёт проверку."
+                        : "Страна определяется по выходному IP при обновлении подписок и сохраняется. Без выбора страны подключение не ждёт проверку."
+                    : locationChecking ? $"«{s.locationQuery}»: подтверждено {s.locationMatchCount} · проверяется {s.locationPendingCount}. Непроверенные серверы не включаются в выбор." :
+                    s.locationMatchCount == 0 ? $"Нет подтверждённых серверов для «{s.locationQuery}». Обновите подписки, чтобы определить страны по IP." :
+                    $"«{s.locationQuery}»: подтверждено по выходному IP — {s.locationMatchCount}.";
+        LocationHint.Foreground = s.locationStatus.Length > 0 || s.locationQuery.Length > 0 && s.locationMatchCount == 0 && !locationChecking ? R("ErrorText") : R("Gray");
 
         var busy = s.fullTesting || s.refreshingSubs;
         FastestButton.Content = busy ? (s.refreshingSubs ? "■  Обновление…" : "■  Прервать") : "▶  Самый быстрый";
@@ -238,6 +249,7 @@ public partial class MainWindow : Window
         HiddenLiveNote.Text = s.hiddenLiveHint;
         sync(liveRows, s.alive);
         LiveEmpty.Text = s.serversEmpty ? "Список пуст — обновите подписку." :
+            locationChecking ? $"По выбранной стране пока нет подтверждённых серверов · проверяется {s.locationPendingCount}." :
             s.locationQuery.Length > 0 && s.locationMatchCount == 0 ? "По выбранной локации совпадений нет. Измените запрос или нажмите «Все»." :
             "Запусти тест кнопкой «Самый быстрый».";
         LiveEmpty.Visibility = V(s.alive.Count == 0);
@@ -311,6 +323,8 @@ public partial class MainWindow : Window
     private void OnShowHiddenProtocols(object sender, MouseButtonEventArgs e) => main.showHiddenProtocols();
     private void OnApplyLocation(object sender, RoutedEventArgs e) => main.setLocation(LocationChoice.Text);
     private void OnClearLocation(object sender, RoutedEventArgs e) { LocationChoice.Text = ""; main.setLocation(""); }
+    private void OnLocationNameMode(object sender, RoutedEventArgs e) => main.setLocationMode(LocationMode.NAME);
+    private void OnLocationIpMode(object sender, RoutedEventArgs e) => main.setLocationMode(LocationMode.IP);
     private void OnLocationKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter) return;

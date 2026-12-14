@@ -37,6 +37,8 @@ public sealed class MainScreenModelTests : IDisposable
         });
         NetworkMonitor.directAliveOverrideForTest = () => true;
         ExternalIpChecker.onceOverrideForTest = _ => "198.51.100.1";
+        ExitLocationStore.resetForTest();
+        ExitLocationChecker.checkOverrideForTest = null;
         WinSettingsStore.update(ctx, new WinSettings { socksPort = LocalTestNet.FreePort(), httpPort = LocalTestNet.FreePort() });
         SubscriptionManager.init(ctx);
         LastServerStore.save(ctx, null);
@@ -49,6 +51,8 @@ public sealed class MainScreenModelTests : IDisposable
         model?.Dispose();
         XrayProxyService.shutdown();
         ui.Dispose();
+        ExitLocationChecker.checkOverrideForTest = null;
+        ExitLocationStore.resetForTest();
         WinSettingsStore.resetForTest();
         ServerSpeedTester.probesOverrideForTest = null;
         ServerSpeedTester.uploadFallbacks = savedFallbacks;
@@ -419,6 +423,112 @@ public sealed class MainScreenModelTests : IDisposable
             Assert.False(Snap().fullTesting);
         }
         finally { SettingsStore.update(ctx, SettingsStore.current() with { autoStartOnLaunch = true }); }
+    }
+
+    [Fact]
+    public void Strict_ip_full_test_does_not_measure_unknown_or_other_countries()
+    {
+        int de = net.StartVlessServer(), nl = net.StartVlessServer(), unknown = net.StartVlessServer();
+        ImportNamed((de, "Germany"), (nl, "PaperVPN_NR"), (unknown, "Amsterdam without metadata"));
+        var profiles = SubscriptionManager.allServers(ctx);
+        ExitLocationStore.record(ctx, profiles.Single(p => p.remarks == "PaperVPN_NR"), "NL", "test");
+        ExitLocationStore.record(ctx, profiles.Single(p => p.remarks == "Germany"), "DE", "test");
+        model!.setLocationMode(LocationMode.IP);
+        model.setLocation("Нидерланды");
+        Assert.Equal("PaperVPN_NR", Assert.Single(Snap().all).name);
+
+        var measured = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var (savedQuick, savedExact) = (FullTestRunner.measureQuick, FullTestRunner.measureExact);
+        FullTestRunner.measureQuick = (_, p) => { measured.Add(p.remarks); return 5.0; };
+        FullTestRunner.measureExact = (_, p) => { measured.Add(p.remarks); return 5.0; };
+        try
+        {
+            model.onFullTest();
+            Assert.True(WaitTestDone(), TestProgress.state.value.phase);
+            Assert.Contains("PaperVPN_NR", measured);
+            Assert.DoesNotContain("Germany", measured);
+            Assert.DoesNotContain("Amsterdam without metadata", measured);
+            var after = SubscriptionManager.allServers(ctx);
+            Assert.Null(after.Single(p => p.remarks == "Germany").pingMs);
+            Assert.Null(after.Single(p => p.remarks == "Amsterdam without metadata").pingMs);
+        }
+        finally { (FullTestRunner.measureQuick, FullTestRunner.measureExact) = (savedQuick, savedExact); }
+    }
+
+    [Fact]
+    public void Fastest_connects_first_matching_ip_result_before_rest_of_queue()
+    {
+        int nl = net.StartVlessServer(), de = net.StartVlessServer();
+        var nlLink = $"vless://{LocalTestNet.Uuid}@127.0.0.1:{nl}?type=tcp&security=none#PaperVPN_NR";
+        var deLink = $"vless://{LocalTestNet.Uuid}@127.0.0.1:{de}?type=tcp&security=none#Germany";
+        net.SubBody = nlLink + "\n" + deLink;
+        Assert.NotNull(SubscriptionManager.addUrl(ctx, $"http://127.0.0.1:{net.HttpPort}/sub", "local"));
+        model = new MainScreenModel(ctx, ui);
+        model.setLocationMode(LocationMode.IP);
+        model.setLocation("Нидерланды");
+        using var deEntered = new ManualResetEventSlim();
+        using var deRelease = new ManualResetEventSlim();
+        ExitLocationChecker.checkOverrideForTest = (_, p, _) =>
+        {
+            if (p.remarks == "PaperVPN_NR") return new ExitLocationResult("NL", "Нидерланды", "test", null);
+            deEntered.Set();
+            deRelease.Wait(30_000);
+            return new ExitLocationResult("DE", "Германия", "test", null);
+        };
+        var (savedQuick, savedExact) = (FullTestRunner.measureQuick, FullTestRunner.measureExact);
+        FullTestRunner.measureQuick = (_, _) => 5.0;
+        FullTestRunner.measureExact = (_, _) => 5.0;
+        try
+        {
+            model.onFastest();
+            var nlKey = SubscriptionManager.serverKey(VlessParser.parse(nlLink)!);
+            Assert.True(WaitUntil(() => ProxyState.state.value.running && ProxyState.state.value.serverKey == nlKey, 20_000),
+                "первый NL не подключился до окончания очереди: " + ProxyState.state.value.message);
+            Assert.True(deEntered.Wait(5_000));
+            Assert.False(Snap().fullTesting);
+            deRelease.Set();
+            Assert.True(WaitTestDone(), TestProgress.state.value.phase);
+        }
+        finally
+        {
+            deRelease.Set();
+            (FullTestRunner.measureQuick, FullTestRunner.measureExact) = (savedQuick, savedExact);
+        }
+    }
+
+    [Fact]
+    public void Empty_ip_location_does_not_wait_for_country_discovery()
+    {
+        var nl = net.StartVlessServer();
+        var nlLink = $"vless://{LocalTestNet.Uuid}@127.0.0.1:{nl}?type=tcp&security=none#PaperVPN_NR";
+        net.SubBody = nlLink;
+        Assert.NotNull(SubscriptionManager.addUrl(ctx, $"http://127.0.0.1:{net.HttpPort}/sub", "local"));
+        model = new MainScreenModel(ctx, ui);
+        model.setLocationMode(LocationMode.IP);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        ExitLocationChecker.checkOverrideForTest = (_, _, _) =>
+        {
+            entered.Set();
+            release.Wait(30_000);
+            return new ExitLocationResult("NL", "Нидерланды", "test", null);
+        };
+        var (savedQuick, savedExact) = (FullTestRunner.measureQuick, FullTestRunner.measureExact);
+        FullTestRunner.measureQuick = (_, _) => 5.0;
+        FullTestRunner.measureExact = (_, _) => 5.0;
+        try
+        {
+            model.onFastest();
+            Assert.True(entered.Wait(10_000));
+            Assert.True(WaitUntil(() => Snap().fullTesting, 10_000), "пустая локация ждёт GeoIP");
+            release.Set();
+            Assert.True(WaitTestDone(), TestProgress.state.value.phase);
+        }
+        finally
+        {
+            release.Set();
+            (FullTestRunner.measureQuick, FullTestRunner.measureExact) = (savedQuick, savedExact);
+        }
     }
 
     private sealed class CaptureSink(System.Collections.Concurrent.ConcurrentQueue<string> q) : Log.ILogSink

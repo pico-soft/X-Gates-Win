@@ -6,6 +6,7 @@ using XGates.Core.Settings;
 using XGates.Core.Subscription;
 using XGates.Core.Traffic;
 using XGates.Core.Update;
+using XGates.Core.Xray;
 
 namespace XGates.App;
 
@@ -32,6 +33,7 @@ public static class AppBootstrap
         // MainActivity.onCreate: сторы — до первого замера.
         SettingsStore.init(context);        // настройки
         WinSettingsStore.init(context);     // Windows: порты локального прокси (§13.7)
+        ExitLocationStore.init(context);    // Windows: подтверждённые страны выходных IP
         BlocklistStore.init(context);       // стоп-лист (первый запуск → засев дефолтом RU/BY)
         MonitorLog.init(context);           // журнал автомониторинга (переживает перезапуск)
         SubscriptionManager.init(context);  // миграция старой подписки в мультиподписки (однократно)

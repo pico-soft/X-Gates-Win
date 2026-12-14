@@ -115,6 +115,20 @@ jobs:
           if (-not $w) { Shot 'no-window'; throw 'window did not appear within 40 s' }
           Write-Host "window: '$($w.Current.Name)'"
           Start-Sleep 4; Shot '1-main'
+          # Location mode radio: select By IP, verify UIA state, persisted setting and explanatory hint.
+          $ipModeCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'LocationIpMode')
+          $ipMode = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $ipModeCond)
+          if (-not $ipMode) { Shot 'location-no-ip-mode'; throw 'IP location mode radio not found' }
+          $ipSelection = $ipMode.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+          $ipSelection.Select()
+          Start-Sleep 1
+          if (-not $ipSelection.Current.IsSelected) { throw 'IP location mode was not selected' }
+          $winSettings = [IO.File]::ReadAllText((Join-Path $data 'win_settings.json'))
+          if ($winSettings -notmatch '"locationMode"\s*:\s*"IP"') { throw 'IP location mode was not persisted' }
+          $hintCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'LocationHint')
+          $hint = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $hintCond)
+          if (-not $hint -or $hint.Current.Name -notmatch 'IP') { throw 'IP location hint was not rendered' }
+          Write-Host 'IP location mode: selected, persisted, hint rendered'
           # Export a selected server: expand All, open its details, copy the original link, read the real clipboard.
           $allCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'AllExpander')
           $all = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $allCond)
