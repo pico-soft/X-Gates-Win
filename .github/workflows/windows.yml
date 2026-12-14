@@ -115,6 +115,39 @@ jobs:
           if (-not $w) { Shot 'no-window'; throw 'window did not appear within 40 s' }
           Write-Host "window: '$($w.Current.Name)'"
           Start-Sleep 4; Shot '1-main'
+          # Export a selected server: expand All, open its details, copy the original link, read the real clipboard.
+          $allCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'AllExpander')
+          $all = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $allCond)
+          if (-not $all) { throw 'all-servers expander not found' }
+          $all.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+          Start-Sleep 3
+          $rowCond = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'ServerDetails')
+          $row = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $rowCond)
+          if (-not $row) { Shot 'export-no-row'; throw 'server details row not found' }
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Mouse { [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e); }'
+          $pt = $row.GetClickablePoint()
+          [Mouse]::SetCursorPos([int]$pt.X, [int]$pt.Y) | Out-Null
+          [Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+          [Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+          $copyCond = New-Object System.Windows.Automation.AndCondition(
+            (New-Object System.Windows.Automation.PropertyCondition($AE::ProcessIdProperty, $p.Id)),
+            (New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, 'CopyServerLink')))
+          $copy = $null
+          for ($i = 0; $i -lt 30 -and -not $copy; $i++) {
+            $copy = $AE::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $copyCond)
+            if (-not $copy) { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $copy) { Shot 'export-no-button'; throw 'copy-server-link button not found' }
+          $copy.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+          Start-Sleep 1
+          $exported = [System.Windows.Forms.Clipboard]::GetText()
+          if ($exported -notmatch '^(vless|vmess|trojan|ss)://') { Shot 'export-wrong-clipboard'; throw 'clipboard does not contain a server link' }
+          Write-Host "server link export: $($exported.Length) chars"
+          $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+          $details = $copy
+          while ($details -and $details.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) { $details = $walker.GetParent($details) }
+          if ($details) { $details.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+          Start-Sleep 1
           $tabCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
           $tabs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
           Write-Host "tabs: $($tabs.Count)"

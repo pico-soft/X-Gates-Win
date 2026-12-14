@@ -25,6 +25,8 @@ public sealed class LocationFilterTests : IDisposable
     [InlineData("Германия", "🇩🇪 DE | Frankfurt", true)]
     [InlineData("Германия", "🇳🇱 NL | Amsterdam", false)]
     [InlineData("Нидерланды", "Holland Amsterdam", true)]
+    [InlineData("Нидерланды", "account@papervpn.io#PaperVPN_NR", false)]
+    [InlineData("PaperVPN_NR", "account@papervpn.io#PaperVPN_NR", true)]
     [InlineData("Netherlands", "Нидерланды · Амстердам", true)]
     [InlineData("de", "Frankfurt DE-01", true)]
     [InlineData("de", "Node One", false)]

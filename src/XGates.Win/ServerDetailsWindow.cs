@@ -14,6 +14,7 @@ public sealed class ServerDetailsWindow : Window
     private readonly ServerProfile p;
     private readonly StackPanel body = new() { Margin = new Thickness(16) };
     private readonly TextBlock remeasure = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), FontWeight = FontWeights.Bold };
+    private readonly TextBlock exportStatus = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0), FontWeight = FontWeights.Bold };
     private readonly DispatcherTimer timer;
 
     public ServerDetailsWindow(Window owner, MainScreenModel main, ServerProfile p)
@@ -61,11 +62,34 @@ public sealed class ServerDetailsWindow : Window
         body.Children.Add(button(d.blockedByKey ? "Убрать из стоп-листа" : "В стоп-лист", () => { main.toggleBlock(p); Close(); }));
         body.Children.Add(hint(d.blockHint));
         if (d.blockedByWord && !d.blockedByKey) body.Children.Add(hint("Скрыт правилом-словом стоп-листа. Снять — Настройки → Стоп-лист."));
+        var link = ServerLinkExporter.exportLink(p);
+        if (link != null)
+        {
+            var exportButton = button("Копировать ссылку", () => copyLink(link));
+            System.Windows.Automation.AutomationProperties.SetAutomationId(exportButton, "CopyServerLink");
+            body.Children.Add(exportButton);
+            body.Children.Add(hint("Исходная ссылка сервера со всеми параметрами и ключом доступа. Передавайте её только доверенным лицам."));
+            body.Children.Add(exportStatus);
+        }
+        else body.Children.Add(hint("Для этого сервера исходная ссылка не сохранена; экспорт из JSON-конфига не поддерживается."));
         var row = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         row.Children.Add(button("Перемерить этот сервер", () => main.onRemeasure(p)));
         row.Children.Add(button("Закрыть", Close));
         body.Children.Add(row);
         body.Children.Add(remeasure);
+    }
+
+    private void copyLink(string link)
+    {
+        try
+        {
+            Clipboard.SetText(link);
+            exportStatus.Text = "Ссылка сервера скопирована.";
+        }
+        catch (Exception)
+        {
+            exportStatus.Text = "Буфер обмена недоступен. Попробуйте ещё раз.";
+        }
     }
 
     private static Button button(string text, Action onClick)
